@@ -569,22 +569,28 @@ class BonyaCleaner:
 
     def tree(self, parent, columns):
 
+        # Each definition is (column_id, heading, width).  ttk.Treeview
+        # expects only column IDs in its "columns" option; passing the
+        # complete tuples makes Tcl treat "path FILE 650" as one ID and
+        # causes: TclError: Invalid column index path.
+        column_ids = tuple(column_id for column_id, _title, _width in columns)
+
         tree = ttk.Treeview(
             parent,
-            columns=columns,
+            columns=column_ids,
             show="headings",
             selectmode="extended"
         )
 
-        for column, title, width in columns:
+        for column_id, title, width in columns:
 
             tree.heading(
-                column,
+                column_id,
                 text=title
             )
 
             tree.column(
-                column,
+                column_id,
                 width=width,
                 minwidth=70
             )
