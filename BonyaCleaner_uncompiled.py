@@ -7,6 +7,7 @@ import io
 import shutil
 import hashlib
 import threading
+import queue
 import subprocess
 import platform
 import socket
@@ -116,13 +117,28 @@ class ScrollFrame(tk.Frame):
         )
 
     def mousewheel(self, event):
+        # У каждого ScrollFrame свой обработчик, но событие получает только
+        # тот, чья внутренняя область содержит виджет под курсором.
+        widget = event.widget
+        belongs_to_this_frame = False
+
+        while widget is not None:
+            if widget is self.inner or widget is self.canvas:
+                belongs_to_this_frame = True
+                break
+            widget = getattr(widget, "master", None)
+
+        if not belongs_to_this_frame:
+            return
+
         try:
             self.canvas.yview_scroll(
                 int(-event.delta / 120),
                 "units"
             )
-        except tk.TclError:
-            pass
+            return "break"
+        except (tk.TclError, TypeError):
+            return
 
 
 class BonyaCleaner:
@@ -143,6 +159,8 @@ class BonyaCleaner:
         self.cleanup_data = {}
         self.busy = False
         self.nav_buttons = {}
+        self.ui_queue = queue.Queue()
+        self.root.after(30, self.process_ui_queue)
 
         self.load_settings()
         self.setup_styles()
@@ -604,6 +622,34 @@ class BonyaCleaner:
     # BACKGROUND OPERATIONS
     # ==================================================
 
+    def post_ui(self, callback):
+        """Передаёт обновление интерфейса в главный Tk-поток."""
+        self.ui_queue.put(callback)
+
+    def process_ui_queue(self):
+        """Очередь UI опрашивается только главным потоком Tkinter."""
+        try:
+            while True:
+                callback = self.ui_queue.get_nowait()
+                try:
+                    callback()
+                except tk.TclError:
+                    # Виджет мог исчезнуть, пока выполнялась фоновая задача.
+                    pass
+                except Exception as exception:
+                    try:
+                        self.error("UI Error", str(exception))
+                    except tk.TclError:
+                        pass
+        except queue.Empty:
+            pass
+
+        try:
+            if self.root.winfo_exists():
+                self.root.after(30, self.process_ui_queue)
+        except tk.TclError:
+            pass
+
     def background(self, function, *args):
 
         if self.busy:
@@ -630,21 +676,15 @@ class BonyaCleaner:
             except Exception as exception:
 
                 error_text = str(exception)
-
-                self.root.after(
-                    0,
-                    lambda: self.error(
+                self.post_ui(
+                    lambda error_text=error_text: self.error(
                         "Operation Error",
                         error_text
                     )
                 )
 
             finally:
-
-                self.root.after(
-                    0,
-                    self.operation_finished
-                )
+                self.post_ui(self.operation_finished)
 
         threading.Thread(
             target=worker,
@@ -1011,9 +1051,7 @@ class BonyaCleaner:
                 found.values()
             )
 
-        self.root.after(
-            0,
-            lambda: self.finish_cleanup(results)
+        self.post_ui(lambda: self.finish_cleanup(results)
         )
 
     def finish_cleanup(self, results):
@@ -1128,9 +1166,7 @@ class BonyaCleaner:
             except OSError:
                 failed += 1
 
-        self.root.after(
-            0,
-            lambda: self.cleanup_delete_finished(
+        self.post_ui(lambda: self.cleanup_delete_finished(
                 deleted,
                 failed
             )
@@ -1311,9 +1347,7 @@ class BonyaCleaner:
             reverse=True
         )
 
-        self.root.after(
-            0,
-            lambda: self.finish_large(results)
+        self.post_ui(lambda: self.finish_large(results)
         )
 
     def finish_large(self, results):
@@ -1479,9 +1513,7 @@ class BonyaCleaner:
                         (size, matching)
                     )
 
-        self.root.after(
-            0,
-            lambda: self.finish_duplicates(duplicates)
+        self.post_ui(lambda: self.finish_duplicates(duplicates)
         )
 
     def finish_duplicates(self, duplicates):
@@ -1577,9 +1609,7 @@ class BonyaCleaner:
             except OSError:
                 pass
 
-        self.root.after(
-            0,
-            lambda: self.finish_empty(empty)
+        self.post_ui(lambda: self.finish_empty(empty)
         )
 
     def finish_empty(self, empty):
@@ -1652,10 +1682,19 @@ class BonyaCleaner:
 
                 path = os.path.join(folder, name)
 
-                if not os.path.isdir(path):
+                if not os.path.isdir(path) or os.path.islink(path):
                     continue
 
                 size = 0
+
+                # Учитываем файлы непосредственно в выбранной папке.
+                try:
+                    for filename in os.listdir(path):
+                        file_path = os.path.join(path, filename)
+                        if os.path.isfile(file_path) and not os.path.islink(file_path):
+                            size += os.path.getsize(file_path)
+                except OSError:
+                    pass
 
                 for current, dirs, files in os.walk(path):
 
@@ -1691,9 +1730,7 @@ class BonyaCleaner:
             reverse=True
         )
 
-        self.root.after(
-            0,
-            lambda: self.finish_folder_analysis(results)
+        self.post_ui(lambda: self.finish_folder_analysis(results)
         )
 
     def finish_folder_analysis(self, results):
@@ -1806,9 +1843,7 @@ class BonyaCleaner:
             reverse=True
         )
 
-        self.root.after(
-            0,
-            lambda: self.finish_type_analysis(results)
+        self.post_ui(lambda: self.finish_type_analysis(results)
         )
 
     def finish_type_analysis(self, results):
@@ -1920,9 +1955,7 @@ class BonyaCleaner:
             reverse=True
         )
 
-        self.root.after(
-            0,
-            lambda: self.finish_downloads(results)
+        self.post_ui(lambda: self.finish_downloads(results)
         )
 
     def finish_downloads(self, results):
@@ -2045,9 +2078,7 @@ class BonyaCleaner:
             reverse=True
         )
 
-        self.root.after(
-            0,
-            lambda: self.finish_recent(results[:500])
+        self.post_ui(lambda: self.finish_recent(results[:500])
         )
 
     def finish_recent(self, results):
@@ -2368,9 +2399,7 @@ class BonyaCleaner:
             except OSError:
                 pass
 
-        self.root.after(
-            0,
-            lambda: self.finish_programs(programs)
+        self.post_ui(lambda: self.finish_programs(programs)
         )
 
     def finish_programs(self, programs):
@@ -2959,9 +2988,7 @@ class BonyaCleaner:
             except Exception as exception:
                 text = str(exception)
 
-            self.root.after(
-                0,
-                lambda: self.display_text(
+            self.post_ui(lambda: self.display_text(
                     output,
                     text
                 )
@@ -3034,9 +3061,7 @@ class BonyaCleaner:
             except Exception as exception:
                 text = str(exception)
 
-            self.root.after(
-                0,
-                lambda: self.display_text(
+            self.post_ui(lambda: self.display_text(
                     output,
                     text
                 )
@@ -3248,9 +3273,7 @@ class BonyaCleaner:
                     except OSError:
                         pass
 
-        self.root.after(
-            0,
-            lambda: self.finish_preview(files)
+        self.post_ui(lambda: self.finish_preview(files)
         )
 
     def finish_preview(self, files):
@@ -3260,13 +3283,15 @@ class BonyaCleaner:
             for path in self.important_files
         }
 
+        visible_count = 0
+
         for path, size in files:
 
             normalized = os.path.normcase(
                 os.path.abspath(path)
             )
 
-            if normalized in protected:
+            if normalized in protected or os.path.islink(path):
                 continue
 
             self.preview_tree.insert(
@@ -3277,9 +3302,10 @@ class BonyaCleaner:
                     self.format_size(size)
                 )
             )
+            visible_count += 1
 
         self.preview_status.configure(
-            text=f"Found {len(files)} temporary files."
+            text=f"Found {visible_count} deletable temporary files."
         )
 
     def delete_preview_selected(self):
@@ -3340,9 +3366,7 @@ class BonyaCleaner:
             except OSError:
                 failed += 1
 
-        self.root.after(
-            0,
-            lambda: self.notify(
+        self.post_ui(lambda: self.notify(
                 "Deletion Complete",
                 f"Deleted: {deleted}\nFailed: {failed}"
             )
